@@ -134,7 +134,9 @@ object PhoneSync {
         }
     }
 
-    private fun handle(s: Socket) = s.use { sock ->
+    private fun handle(s: Socket) { s.use { sock -> handleInner(sock) } }
+
+    private fun handleInner(sock: Socket) {
         try {
             sock.soTimeout = 30_000
             val input = BufferedInputStream(sock.getInputStream())
