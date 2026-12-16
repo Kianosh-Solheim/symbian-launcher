@@ -36,7 +36,7 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = if (System.getenv("KEYSTORE_PATH") != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
     }
   }
@@ -65,6 +65,6 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.androidx.profileinstaller)
-  implementation("androidx.work:work-runtime-ktx:2.9.1")
+  implementation("androidx.work:work-runtime-ktx:2.10.0")
   implementation(libs.zxing.core)
 }
