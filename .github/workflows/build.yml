@@ -64,7 +64,8 @@ jobs:
           cp snake/build/outputs/apk/release/snake-release.apk symbian-snake.apk
           cp blocks/build/outputs/apk/release/blocks-release.apk symbian-blocks.apk
           cp music/build/outputs/apk/release/music-release.apk symbian-music.apk
-          ls -l symbian-launcher.apk symbian-clock.apk symbian-snake.apk symbian-blocks.apk symbian-music.apk
+          cp sync/build/outputs/apk/release/sync-release.apk symbian-sync.apk
+          ls -l symbian-launcher.apk symbian-clock.apk symbian-snake.apk symbian-blocks.apk symbian-music.apk symbian-sync.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -75,6 +76,7 @@ jobs:
             symbian-snake.apk
             symbian-blocks.apk
             symbian-music.apk
+            symbian-sync.apk
 
       - name: Publish release
         if: env.KEYSTORE_PATH != ''
@@ -88,4 +90,5 @@ jobs:
             symbian-snake.apk
             symbian-blocks.apk
             symbian-music.apk
+            symbian-sync.apk
           generate_release_notes: true
