@@ -191,16 +191,14 @@ object PhoneSync {
         var smsBlocked = false; var callsBlocked = false
         var smsMax = p.getLong("smsMax", 0); var callMax = p.getLong("callMax", 0)
         val sms = req.optJSONArray("sms") ?: JSONArray()
-        for (i in 0 until sms.length()) {
-            val m = sms.getJSONObject(i)
-            when (importSms(m)) { Result.ADDED -> smsNew++; Result.BLOCKED -> { smsBlocked = true; break }; Result.SKIPPED -> {} }
-            smsMax = maxOf(smsMax, m.optLong("date"))
+        if (sms.length() > 0) {
+            val r = importSmsBatch(sms); smsNew = r.first; smsBlocked = r.second
+            for (i in 0 until sms.length()) smsMax = maxOf(smsMax, sms.getJSONObject(i).optLong("date"))
         }
         val calls = req.optJSONArray("calls") ?: JSONArray()
-        for (i in 0 until calls.length()) {
-            val c = calls.getJSONObject(i)
-            when (importCall(c)) { Result.ADDED -> callNew++; Result.BLOCKED -> { callsBlocked = true; break }; Result.SKIPPED -> {} }
-            callMax = maxOf(callMax, c.optLong("date"))
+        if (calls.length() > 0) {
+            val r = importCallBatch(calls); callNew = r.first; callsBlocked = r.second
+            for (i in 0 until calls.length()) callMax = maxOf(callMax, calls.getJSONObject(i).optLong("date"))
         }
         val e = p.edit()
             .putInt("smsCount", p.getInt("smsCount", 0) + smsNew).putInt("callCount", p.getInt("callCount", 0) + callNew)
@@ -212,6 +210,78 @@ object PhoneSync {
         e.apply()
         refreshStatus(app)
         return JSONObject().put("sms", smsNew).put("calls", callNew).put("smsBlocked", smsBlocked).put("callsBlocked", callsBlocked)
+    }
+
+    /**
+     * Fast path: one query fetches every text already here in the batch's time span, duplicates are
+     * found in memory, and the rest go in with a single bulk insert per folder.
+     * Returns (added, blocked).
+     */
+    private fun importSmsBatch(arr: JSONArray): Pair<Int, Boolean> {
+        val rows = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.optString("address").isNotBlank() && it.optLong("date") > 0 && it.optInt("type", 1) in 1..2 }
+        if (rows.isEmpty()) return 0 to false
+        val cr = app.contentResolver
+        val lo = rows.minOf { it.optLong("date") } - 120_000; val hi = rows.maxOf { it.optLong("date") } + 120_000
+        data class Have(val address: String?, val date: Long)
+        val have = HashMap<String, MutableList<Have>>()
+        try {
+            cr.query(Uri.parse("content://sms"), arrayOf("address", "body", "date"), "date BETWEEN ? AND ?", arrayOf(lo.toString(), hi.toString()), null)?.use { c ->
+                while (c.moveToNext()) have.getOrPut(c.getString(1) ?: "") { mutableListOf() } += Have(c.getString(0), c.getLong(2))
+            }
+        } catch (_: SecurityException) { return 0 to true }
+        val fresh = rows.filter { m ->
+            val body = m.optString("body"); val d = m.optLong("date"); val a = m.optString("address")
+            val dup = have[body]?.any { kotlin.math.abs(it.date - d) <= 120_000 && same(it.address, a) } == true
+            if (!dup) have.getOrPut(body) { mutableListOf() } += Have(a, d) // also skips repeats inside this batch
+            !dup
+        }
+        if (fresh.isEmpty()) return 0 to false
+        fun values(m: JSONObject) = ContentValues().apply {
+            put("address", m.optString("address")); put("body", m.optString("body")); put("date", m.optLong("date"))
+            if (m.optLong("dateSent") > 0) put("date_sent", m.optLong("dateSent"))
+            put("type", m.optInt("type", 1)); put("read", 1); put("seen", 1)
+        }
+        fun folder(m: JSONObject) = Uri.parse(if (m.optInt("type", 1) == 1) "content://sms/inbox" else "content://sms/sent")
+        // Insert the first one alone to learn whether writing is allowed at all.
+        val first = fresh.first()
+        try {
+            val uri = cr.insert(folder(first), values(first))
+            if (uri == null || uri.lastPathSegment == "0") return 0 to true
+        } catch (_: Exception) { return 0 to true }
+        var added = 1
+        fresh.drop(1).groupBy { it.optInt("type", 1) }.forEach { (_, list) ->
+            added += try { cr.bulkInsert(folder(list.first()), list.map { values(it) }.toTypedArray()) } catch (_: Exception) { 0 }
+        }
+        return added to false
+    }
+
+    private fun importCallBatch(arr: JSONArray): Pair<Int, Boolean> {
+        val rows = (0 until arr.length()).map { arr.getJSONObject(it) }.filter { it.optLong("date") > 0 }
+        if (rows.isEmpty()) return 0 to false
+        val cr = app.contentResolver
+        val lo = rows.minOf { it.optLong("date") } - 5_000; val hi = rows.maxOf { it.optLong("date") } + 5_000
+        val have = ArrayList<Pair<String?, Long>>()
+        try {
+            cr.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE), "${CallLog.Calls.DATE} BETWEEN ? AND ?",
+                arrayOf(lo.toString(), hi.toString()), null)?.use { c -> while (c.moveToNext()) have += c.getString(0) to c.getLong(1) }
+        } catch (_: SecurityException) { return 0 to true }
+        val fresh = rows.filter { m ->
+            val n = m.optString("number"); val d = m.optLong("date")
+            val dup = have.any { kotlin.math.abs(it.second - d) <= 5_000 && (same(it.first, n) || (n.isBlank() && it.first.isNullOrBlank())) }
+            if (!dup) have += n to d
+            !dup
+        }
+        if (fresh.isEmpty()) return 0 to false
+        val vals = fresh.map { m ->
+            val number = m.optString("number")
+            ContentValues().apply {
+                put(CallLog.Calls.NUMBER, number); put(CallLog.Calls.DATE, m.optLong("date")); put(CallLog.Calls.DURATION, m.optLong("duration"))
+                put(CallLog.Calls.TYPE, m.optInt("type", CallLog.Calls.INCOMING_TYPE)); put(CallLog.Calls.NEW, 0); put(CallLog.Calls.IS_READ, 1)
+                if (number.isBlank()) put(CallLog.Calls.NUMBER_PRESENTATION, CallLog.Calls.PRESENTATION_RESTRICTED)
+            }
+        }
+        return try { cr.bulkInsert(CallLog.Calls.CONTENT_URI, vals.toTypedArray()) to false } catch (_: Exception) { 0 to true }
     }
 
     private enum class Result { ADDED, SKIPPED, BLOCKED }

@@ -34,9 +34,17 @@ object Sync {
     private const val PREFS = "sync"
     private const val PORT = 48721
     private const val SERVICE_TYPE = "_symbiansync._tcp."
-    private const val BATCH = 300
+    private const val BATCH = 1000
 
     fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Live progress for the screen; null when no sync is running. */
+    data class Progress(val step: String, val done: Int, val total: Int, val secondsLeft: Int?)
+    val progress = kotlinx.coroutines.flow.MutableStateFlow<Progress?>(null)
+
+    private fun count(c: Context, uri: Uri, where: String, after: Long): Int = try {
+        c.contentResolver.query(uri, arrayOf("_id"), where, arrayOf(after.toString()), null)?.use { it.count } ?: 0
+    } catch (_: Exception) { 0 }
 
     fun key(c: Context): ByteArray {
         val p = prefs(c)
@@ -77,8 +85,8 @@ object Sync {
         WorkManager.getInstance(c).enqueueUniqueWork("trigger", policy, OneTimeWorkRequestBuilder<TriggerWorker>().setConstraints(cons).build())
     }
 
-    fun syncNow(c: Context, delaySec: Long = 0) {
-        WorkManager.getInstance(c).enqueueUniqueWork("sync", ExistingWorkPolicy.REPLACE,
+    fun syncNow(c: Context, delaySec: Long = 0, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
+        WorkManager.getInstance(c).enqueueUniqueWork("sync", policy,
             OneTimeWorkRequestBuilder<SyncWorker>().setInitialDelay(delaySec, TimeUnit.SECONDS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
     }
@@ -185,7 +193,7 @@ object Sync {
 
     private fun post(addr: String, k: ByteArray, path: String, body: JSONObject): JSONObject {
         val con = open("http://$addr$path")
-        con.connectTimeout = 4000; con.readTimeout = 60_000; con.doOutput = true; con.requestMethod = "POST"
+        con.connectTimeout = 4000; con.readTimeout = 180_000; con.doOutput = true; con.requestMethod = "POST"
         val bytes = encrypt(k, body.toString()).toByteArray()
         con.setFixedLengthStreamingMode(bytes.size)
         con.outputStream.use { it.write(bytes) }
@@ -204,6 +212,7 @@ object Sync {
     private suspend fun runInner(c: Context): String {
         val p = prefs(c)
         val k = key(c); val fp = fingerprint(k)
+        progress.value = Progress("Looking for the Dumber", 0, 0, null)
         findWifi(c)
         val cached = p.getString("addr", null)
         val manual = manualAddress(c).takeIf { it.isNotBlank() }?.let { if (it.contains(':')) it else "$it:$PORT" }
@@ -221,18 +230,33 @@ object Sync {
             var smsAfter = maxOf(0, hello.optLong("smsAfter") - 3_600_000) // an hour of overlap; duplicates are skipped there
             var callsAfter = maxOf(0, hello.optLong("callsAfter") - 3_600_000)
             var sms = 0; var calls = 0; var smsBlocked = false; var callsBlocked = false
+            val smsTotal = count(c, Uri.parse("content://sms"), "date > ? AND (type = 1 OR type = 2)", smsAfter)
+            val callTotal = if (syncCalls(c)) count(c, CallLog.Calls.CONTENT_URI, "${CallLog.Calls.DATE} > ?", callsAfter) else 0
+            val total = smsTotal + callTotal
+            var done = 0
+            val started = System.currentTimeMillis()
+            fun report(step: String) {
+                val el = (System.currentTimeMillis() - started) / 1000.0
+                val left = if (done > 0 && el > 2) ((total - done) * el / done).toInt() else null
+                progress.value = Progress(step, done.coerceAtMost(total), total, left)
+            }
+            report("Sending texts")
             while (true) {
                 val batch = readSms(c, smsAfter); if (batch.length() == 0) break
                 val r = post(addr, k, "/push", JSONObject().put("sms", batch))
                 sms += r.optInt("sms"); if (r.optBoolean("smsBlocked")) { smsBlocked = true; break }
                 smsAfter = batch.getJSONObject(batch.length() - 1).getLong("date")
+                done += batch.length(); report("Sending texts")
                 if (batch.length() < BATCH) break
             }
+            done = smsTotal
             if (syncCalls(c)) while (true) {
+                report("Sending calls")
                 val batch = readCalls(c, callsAfter); if (batch.length() == 0) break
                 val r = post(addr, k, "/push", JSONObject().put("calls", batch))
                 calls += r.optInt("calls"); if (r.optBoolean("callsBlocked")) { callsBlocked = true; break }
                 callsAfter = batch.getJSONObject(batch.length() - 1).getLong("date")
+                done += batch.length(); report("Sending calls")
                 if (batch.length() < BATCH) break
             }
             val msg = buildString {
@@ -245,10 +269,10 @@ object Sync {
         } catch (e: Exception) {
             p.edit().remove("addr").apply()
             fail(c, "Sync failed: " + (e.message ?: e.javaClass.simpleName))
-        }
+        } finally { progress.value = null }
     }
 
-    private fun fail(c: Context, msg: String): String { prefs(c).edit().putString("result", msg).putBoolean("ok", false).apply(); return msg }
+    private fun fail(c: Context, msg: String): String { progress.value = null; prefs(c).edit().putString("result", msg).putBoolean("ok", false).apply(); return msg }
 
     private fun readSms(c: Context, after: Long): JSONArray {
         val out = JSONArray()

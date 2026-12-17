@@ -69,11 +69,12 @@ private fun SyncScreen() {
     val qrBmp = remember(qrText) { qr(qrText) }
     var result by remember { mutableStateOf(Sync.prefs(ctx).getString("result", null)) }
     var last by remember { mutableLongStateOf(Sync.prefs(ctx).getLong("lastSync", 0)) }
-    var busy by remember { mutableStateOf(false) }
+    val prog by Sync.progress.collectAsState()
+    val busy = prog != null
     var calls by remember { mutableStateOf(Sync.syncCalls(ctx)) }
     var confirmNew by remember { mutableStateOf(false) }
     // Pick up results of background syncs while the screen is open.
-    LaunchedEffect(Unit) { while (true) { delay(2000); if (!busy) { result = Sync.prefs(ctx).getString("result", null); last = Sync.prefs(ctx).getLong("lastSync", 0) } } }
+    LaunchedEffect(Unit) { while (true) { delay(2000); if (Sync.progress.value == null) { result = Sync.prefs(ctx).getString("result", null); last = Sync.prefs(ctx).getLong("lastSync", 0) } } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Symbian Sync", fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -94,9 +95,19 @@ private fun SyncScreen() {
 
         Spacer(Modifier.height(20.dp))
         Button(onClick = {
-            busy = true; result = "Syncing…"
-            scope.launch { result = Sync.run(ctx); last = Sync.prefs(ctx).getLong("lastSync", 0); busy = false }
+            // Runs as background work, so it carries on if you leave the app.
+            Sync.syncNow(ctx, 0, androidx.work.ExistingWorkPolicy.KEEP)
+            Sync.progress.value = Sync.Progress("Starting", 0, 0, null)
         }, enabled = ok && !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Syncing…" else "Sync now") }
+        prog?.let { pr ->
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                if (pr.total > 0) LinearProgressIndicator(progress = { pr.done.toFloat() / pr.total }, modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                val left = pr.secondsLeft?.let { s -> if (s >= 90) " · about ${(s + 30) / 60} min left" else if (s > 5) " · about $s s left" else " · almost done" } ?: ""
+                Text(if (pr.total > 0) "${pr.step}: ${pr.done} of ${pr.total}$left" else "${pr.step}…", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("You can leave the app — it keeps going.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
 
         Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
             Column(Modifier.padding(14.dp)) {
