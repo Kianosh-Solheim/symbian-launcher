@@ -80,7 +80,7 @@ class BlocksActivity : ComponentActivity() {
         game.startLevel = prefs.getInt("level", 1)
         game.onSave = { prefs.edit().putInt("best", game.best).putInt("level", game.startLevel).apply() }
         game.onBuzz = { ms -> buzz(ms) }
-        setContent { BlocksScreen(game, skinFor(look)) }
+        setContent { BlocksScreen(game, skinFor(look)); UpdatePrompt("symbian-blocks.apk") }
     }
 
     override fun onResume() { super.onResume(); look = GameLook.load(this) }

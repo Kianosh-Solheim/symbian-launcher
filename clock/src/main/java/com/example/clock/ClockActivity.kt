@@ -77,7 +77,7 @@ class ClockActivity : ComponentActivity() {
         AlarmRingService.ensureChannels(this)
         handle(intent)
         AlarmStore.scheduleAll(this)
-        setContent { ClockRoot() }
+        setContent { ClockRoot(); UpdatePrompt("symbian-clock.apk") }
     }
 
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); handle(intent) }

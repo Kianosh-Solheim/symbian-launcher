@@ -56,7 +56,7 @@ class SnakeActivity : ComponentActivity() {
         game.tops = (prefs.getString("tops", "") ?: "").split(',').mapNotNull { it.toIntOrNull() }
         game.onSave = { prefs.edit().putInt("best", game.best).putInt("level", game.level).putBoolean("walls", game.walls).putString("tops", game.tops.joinToString(",")).apply() }
         game.onBuzz = { ms -> buzz(ms) }
-        setContent { val sk = skinFor(look); if (sk.kind == SkinKind.S60) DeluxeSnake(game) else SnakeScreen(game, sk) }
+        setContent { val sk = skinFor(look); if (sk.kind == SkinKind.S60) DeluxeSnake(game) else SnakeScreen(game, sk); UpdatePrompt("symbian-snake.apk") }
     }
 
     override fun onResume() { super.onResume(); look = GameLook.load(this) }

@@ -228,6 +228,7 @@ fun SettingsRootView(state: LauncherState, haptic: androidx.compose.ui.hapticfee
             SettingsMenuItem("Home Screen", Icons.Default.ChevronRight, haptic) { onNavigate(Screen.SETTINGS_HOME_SCREEN) }
             SettingsMenuItem("Desktop Mode", Icons.Default.ChevronRight, haptic) { onNavigate(Screen.SETTINGS_DESKTOP) }
             SettingsMenuItem("Phone Sync", Icons.Default.ChevronRight, haptic) { onNavigate(Screen.SETTINGS_PHONE_SYNC) }
+            SettingsMenuItem("Check for updates", Icons.Default.ChevronRight, haptic) { updateCheckRequest++ }
             SettingsMenuItem("Backup & Restore", Icons.Default.ChevronRight, haptic) { onNavigate(Screen.SETTINGS_BACKUP) }
             SettingsMenuItem("Android System Settings", Icons.Default.Settings, haptic) {
                 val intent = Intent(Settings.ACTION_SETTINGS)

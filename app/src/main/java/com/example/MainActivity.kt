@@ -278,6 +278,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: LauncherViewModel = viewModel()
             val state by viewModel.state.collectAsState()
+            UpdatePrompt("symbian-launcher.apk")
             
             DisposableEffect(Unit) {
                 val receiver = object : android.content.BroadcastReceiver() {

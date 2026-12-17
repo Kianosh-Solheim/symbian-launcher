@@ -42,6 +42,7 @@ class SyncActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { SyncScreen() }
+                UpdatePrompt("symbian-sync.apk")
             }
         }
     }

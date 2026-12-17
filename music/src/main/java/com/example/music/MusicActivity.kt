@@ -88,7 +88,7 @@ class MusicActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MusicApp(skinFor(look), connected) }
+        setContent { MusicApp(skinFor(look), connected); UpdatePrompt("symbian-music.apk") }
     }
 
     override fun onStart() {
