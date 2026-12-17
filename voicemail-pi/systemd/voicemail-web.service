@@ -1,0 +1,13 @@
+[Unit]
+Description=Pi Voicemail web inbox
+After=network-online.target
+
+[Service]
+User=asterisk
+Group=asterisk
+ExecStart=/opt/voicemail/venv/bin/python /opt/voicemail/voicemail.py web
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

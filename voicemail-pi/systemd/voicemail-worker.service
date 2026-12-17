@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi Voicemail transcription
+After=network-online.target
+
+[Service]
+User=asterisk
+Group=asterisk
+ExecStart=/opt/voicemail/venv/bin/python /opt/voicemail/voicemail.py worker
+Environment=HF_HOME=/var/lib/voicemail/models
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
