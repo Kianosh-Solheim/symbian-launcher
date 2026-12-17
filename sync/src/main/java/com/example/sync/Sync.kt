@@ -198,7 +198,10 @@ object Sync {
     // ───────────── the sync itself ─────────────
 
     /** Returns a one-line summary for the screen. */
-    suspend fun run(c: Context): String {
+    /** Always runs off the main thread (Android forbids network on it). */
+    suspend fun run(c: Context): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runInner(c) }
+
+    private suspend fun runInner(c: Context): String {
         val p = prefs(c)
         val k = key(c); val fp = fingerprint(k)
         findWifi(c)
@@ -241,7 +244,7 @@ object Sync {
             msg
         } catch (e: Exception) {
             p.edit().remove("addr").apply()
-            fail(c, e.message ?: "Sync failed")
+            fail(c, "Sync failed: " + (e.message ?: e.javaClass.simpleName))
         }
     }
 
