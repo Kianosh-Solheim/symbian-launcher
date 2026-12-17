@@ -128,31 +128,53 @@ object Sync {
     }
 
     private fun ping(addr: String, fp: String, timeout: Int = 2500): Boolean = try {
-        val con = URL("http://$addr/ping").openConnection() as HttpURLConnection
+        val con = open("http://$addr/ping")
         con.connectTimeout = timeout; con.readTimeout = timeout + 500
         val ok = con.responseCode == 200 && con.inputStream.bufferedReader().readText().trim() == fp
         con.disconnect(); ok
     } catch (_: Exception) { false }
 
-    /** This phone's IPv4 address on Wi-Fi, e.g. 192.168.1.40. */
-    private fun ownIpv4(c: Context): java.net.Inet4Address? {
-        val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
-        return lp.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().firstOrNull { !it.isLoopbackAddress }
-    }
+    /** Interfaces that can reach the other phone directly: Wi-Fi, hotspot, USB tethering — never mobile data. */
+    private fun isLocal(name: String) = Regex("^(wlan|swlan|ap|softap|wifi|eth|rndis|usb|ncm|p2p)").containsMatchIn(name)
 
-    /** Backup when the router blocks discovery: try every address on this Wi-Fi (x.x.x.1–254). */
+    /** (interface, IPv4) for every local network this phone is on, including a hotspot it is running. */
+    fun localIpv4s(): List<Pair<String, java.net.Inet4Address>> = try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && isLocal(it.name) }
+            .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<java.net.Inet4Address>().map { ni.name to it } }
+    } catch (_: Exception) { emptyList() }
+
+    /** The Wi-Fi network object, so traffic goes over Wi-Fi even when Android prefers mobile data. */
+    private var wifiNet: android.net.Network? = null
+    private fun findWifi(c: Context) {
+        val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        @Suppress("DEPRECATION")
+        wifiNet = cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true }
+    }
+    private fun open(url: String): HttpURLConnection {
+        val u = URL(url)
+        val host = u.host.trim('[', ']')
+        // Addresses on a hotspot this phone runs are reached directly; others go through Wi-Fi if we have it.
+        val onHotspot = localIpv4s().any { (n, ip) -> !n.startsWith("wlan") && sameSubnet(ip.hostAddress ?: "", host) }
+        val net = wifiNet
+        return (if (net != null && !onHotspot) net.openConnection(u) else u.openConnection()) as HttpURLConnection
+    }
+    private fun sameSubnet(a: String, b: String) = a.substringBeforeLast('.') == b.substringBeforeLast('.')
+
+    /** Backup when discovery is blocked: try every address on each local network (x.x.x.1–254). */
     private suspend fun scan(c: Context, fp: String): String? = kotlinx.coroutines.coroutineScope {
-        val me = ownIpv4(c) ?: return@coroutineScope null
-        val b = me.address
-        val prefix = "${b[0].toInt() and 255}.${b[1].toInt() and 255}.${b[2].toInt() and 255}."
-        val self = b[3].toInt() and 255
+        val nets = localIpv4s().map { it.second }.distinctBy { it.hostAddress?.substringBeforeLast('.') }
+        if (nets.isEmpty()) return@coroutineScope null
         val gate = kotlinx.coroutines.sync.Semaphore(48)
         val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
-        (1..254).filter { it != self }.map { n ->
-            launch(kotlinx.coroutines.Dispatchers.IO) {
-                gate.acquire()
-                try { if (found.get() == null) { val a = "$prefix$n:$PORT"; if (ping(a, fp, 600)) found.compareAndSet(null, a) } } finally { gate.release() }
+        nets.flatMap { me ->
+            val b = me.address
+            val prefix = "${b[0].toInt() and 255}.${b[1].toInt() and 255}.${b[2].toInt() and 255}."
+            val self = b[3].toInt() and 255
+            (1..254).filter { it != self }.map { n ->
+                launch(kotlinx.coroutines.Dispatchers.IO) {
+                    gate.acquire()
+                    try { if (found.get() == null) { val a = "$prefix$n:$PORT"; if (ping(a, fp, 600)) found.compareAndSet(null, a) } } finally { gate.release() }
+                }
             }
         }.forEach { it.join() }
         found.get()
@@ -162,7 +184,7 @@ object Sync {
     fun setManualAddress(c: Context, a: String) { prefs(c).edit().putString("manual", a.trim()).apply() }
 
     private fun post(addr: String, k: ByteArray, path: String, body: JSONObject): JSONObject {
-        val con = URL("http://$addr$path").openConnection() as HttpURLConnection
+        val con = open("http://$addr$path")
         con.connectTimeout = 4000; con.readTimeout = 60_000; con.doOutput = true; con.requestMethod = "POST"
         val bytes = encrypt(k, body.toString()).toByteArray()
         con.setFixedLengthStreamingMode(bytes.size)
@@ -179,6 +201,7 @@ object Sync {
     suspend fun run(c: Context): String {
         val p = prefs(c)
         val k = key(c); val fp = fingerprint(k)
+        findWifi(c)
         val cached = p.getString("addr", null)
         val manual = manualAddress(c).takeIf { it.isNotBlank() }?.let { if (it.contains(':')) it else "$it:$PORT" }
         val addr = manual?.takeIf { ping(it, fp) }
@@ -186,7 +209,7 @@ object Sync {
             ?: discover(c, fp)?.takeIf { ping(it, fp) }?.also { p.edit().putString("addr", it).apply() }
             ?: scan(c, fp)?.also { p.edit().putString("addr", it).apply() }
             ?: return fail(c, when {
-                ownIpv4(c) == null -> "This phone isn't on Wi-Fi."
+                localIpv4s().isEmpty() -> "This phone isn't on Wi-Fi or running a hotspot. Both phones must be on the same Wi-Fi (or one on the other's hotspot) — mobile data can't connect them."
                 manual != null -> "Couldn't reach the Dumber at $manual. Check the address on the Dumber (Settings › Phone Sync)."
                 else -> "Couldn't find the Dumber on this Wi-Fi. Open Settings › Phone Sync on the Dumber to check it says \"Listening\", or type its address below."
             })
