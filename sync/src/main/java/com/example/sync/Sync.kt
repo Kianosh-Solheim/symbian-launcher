@@ -12,6 +12,7 @@ import androidx.work.*
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -106,7 +107,7 @@ object Sync {
                         override fun onStopDiscoveryFailed(t: String, e: Int) {}
                         override fun onServiceLost(i: NsdServiceInfo) {}
                         override fun onServiceFound(i: NsdServiceInfo) {
-                            if (!i.serviceName.endsWith(fp)) return
+                            if (!i.serviceName.contains(fp)) return
                             @Suppress("DEPRECATION")
                             nsd.resolveService(i, object : NsdManager.ResolveListener {
                                 override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
@@ -126,12 +127,39 @@ object Sync {
         } catch (_: TimeoutCancellationException) { return null } finally { lock.release() }
     }
 
-    private fun ping(addr: String, fp: String): Boolean = try {
+    private fun ping(addr: String, fp: String, timeout: Int = 2500): Boolean = try {
         val con = URL("http://$addr/ping").openConnection() as HttpURLConnection
-        con.connectTimeout = 2500; con.readTimeout = 3000
+        con.connectTimeout = timeout; con.readTimeout = timeout + 500
         val ok = con.responseCode == 200 && con.inputStream.bufferedReader().readText().trim() == fp
         con.disconnect(); ok
     } catch (_: Exception) { false }
+
+    /** This phone's IPv4 address on Wi-Fi, e.g. 192.168.1.40. */
+    private fun ownIpv4(c: Context): java.net.Inet4Address? {
+        val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
+        return lp.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().firstOrNull { !it.isLoopbackAddress }
+    }
+
+    /** Backup when the router blocks discovery: try every address on this Wi-Fi (x.x.x.1–254). */
+    private suspend fun scan(c: Context, fp: String): String? = kotlinx.coroutines.coroutineScope {
+        val me = ownIpv4(c) ?: return@coroutineScope null
+        val b = me.address
+        val prefix = "${b[0].toInt() and 255}.${b[1].toInt() and 255}.${b[2].toInt() and 255}."
+        val self = b[3].toInt() and 255
+        val gate = kotlinx.coroutines.sync.Semaphore(48)
+        val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        (1..254).filter { it != self }.map { n ->
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                gate.acquire()
+                try { if (found.get() == null) { val a = "$prefix$n:$PORT"; if (ping(a, fp, 600)) found.compareAndSet(null, a) } } finally { gate.release() }
+            }
+        }.forEach { it.join() }
+        found.get()
+    }
+
+    fun manualAddress(c: Context): String = prefs(c).getString("manual", "") ?: ""
+    fun setManualAddress(c: Context, a: String) { prefs(c).edit().putString("manual", a.trim()).apply() }
 
     private fun post(addr: String, k: ByteArray, path: String, body: JSONObject): JSONObject {
         val con = URL("http://$addr$path").openConnection() as HttpURLConnection
@@ -152,8 +180,16 @@ object Sync {
         val p = prefs(c)
         val k = key(c); val fp = fingerprint(k)
         val cached = p.getString("addr", null)
-        val addr = cached?.takeIf { ping(it, fp) } ?: discover(c, fp)?.also { p.edit().putString("addr", it).apply() }
-            ?: return fail(c, "Couldn't find the Dumber on this Wi-Fi. Is it on the same network and paired?")
+        val manual = manualAddress(c).takeIf { it.isNotBlank() }?.let { if (it.contains(':')) it else "$it:$PORT" }
+        val addr = manual?.takeIf { ping(it, fp) }
+            ?: cached?.takeIf { ping(it, fp) }
+            ?: discover(c, fp)?.takeIf { ping(it, fp) }?.also { p.edit().putString("addr", it).apply() }
+            ?: scan(c, fp)?.also { p.edit().putString("addr", it).apply() }
+            ?: return fail(c, when {
+                ownIpv4(c) == null -> "This phone isn't on Wi-Fi."
+                manual != null -> "Couldn't reach the Dumber at $manual. Check the address on the Dumber (Settings › Phone Sync)."
+                else -> "Couldn't find the Dumber on this Wi-Fi. Open Settings › Phone Sync on the Dumber to check it says \"Listening\", or type its address below."
+            })
         return try {
             val hello = post(addr, k, "/hello", JSONObject().put("name", android.os.Build.MODEL))
             var smsAfter = maxOf(0, hello.optLong("smsAfter") - 3_600_000) // an hour of overlap; duplicates are skipped there

@@ -42,7 +42,7 @@ fun SettingsPhoneSync(haptic: androidx.compose.ui.hapticfeedback.HapticFeedback)
             } else {
                 SettingsMenuItem("Paired with ${st.peerName.ifBlank { "other phone" }}", null, haptic, isFirst = true) {}
                 SettingsSectionHeader("Status")
-                Note(if (st.running) "Listening on Wi-Fi" else "Not running — open this page again to restart it")
+                Note(if (st.running) "Listening on Wi-Fi" + (wifiIp(context)?.let { " — address $it" } ?: " (not on Wi-Fi?)") else "Not running — open this page again to restart it")
                 Note(if (st.lastSync > 0) "Last sync: ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(st.lastSync))}" else "No sync yet — open Symbian Sync on the other phone and press Sync now")
                 Note("Added so far: ${st.smsImported} texts, ${st.callsImported} calls")
                 st.lastError?.let { Note(it, warn = true) }
@@ -79,3 +79,10 @@ private fun Note(text: String, warn: Boolean = false) = Text(
     text, color = if (warn) Color(0xFFFFC56A) else Color(0xFFDDDDDD), fontSize = 15.sp,
     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
 )
+
+/** This phone's IPv4 address on the current network, for typing into Symbian Sync if discovery is blocked. */
+fun wifiIp(c: android.content.Context): String? {
+    val cm = c.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
+    return lp.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().firstOrNull { !it.isLoopbackAddress }?.hostAddress
+}

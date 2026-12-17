@@ -104,6 +104,10 @@ private fun SyncScreen() {
             }
         }
 
+        var manual by remember { mutableStateOf(Sync.manualAddress(ctx)) }
+        OutlinedTextField(manual, { manual = it; Sync.setManualAddress(ctx, it) }, Modifier.fillMaxWidth().padding(top = 12.dp),
+            label = { Text("Dumber's address (optional)") }, placeholder = { Text("e.g. 192.168.1.23 — shown on the Dumber") }, singleLine = true)
+
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Also send call history", Modifier.weight(1f))
             Switch(calls, { calls = it; Sync.prefs(ctx).edit().putBoolean("calls", it).apply() })
